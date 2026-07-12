@@ -73,14 +73,28 @@ Four tabs, designed for a "sit down and use it daily" workflow:
 
 ## RL design
 
-PPO self-play (`src/rummikub/rl/`): both seats sample from the current
-policy; terminal ±1 reward with GAE. The policy is a small candidate-scorer
-network — an MLP encodes the observation (rack/table count vectors + game
-scalars), scores each solver candidate, and a value head estimates the
-state. During training the solver also offers *hold-back* variants of the
-max play, so the policy can learn to keep tiles — the strategic dimension
-the solver alone can't decide. Checkpoints, `history.jsonl`, and live
-`status.json` land in `runs/`.
+PPO league self-play (`src/rummikub/rl/`), built to cover every strategic
+("psychological") dimension of human Rummikub play:
+
+- **Observations** include the *unseen* tile distribution (deck − table −
+  own rack: tile counting), opponent draw history (a draw reveals they had
+  no play), meld tempo, and joker locations — everything a card-counting
+  human tracks.
+- **Candidates** go beyond max-tiles/max-value: hold-back variants of every
+  played kind (sandbagging), *hold_joker* (joker timing), initial-meld
+  sandbags that still clear 30, and *defensive* arrangements — same tiles
+  played, table arranged to minimize opponent attachment points (blocking).
+- **Training** mixes mirror self-play with **league games** against frozen
+  snapshots and the greedy baseline (PFSP-lite: opponents that beat the
+  current policy are sampled more), preventing self-play drift. Rewards are
+  terminal ±1 plus a margin bonus; an **Elo ladder** (greedy = 1500) tracks
+  progress across checkpoints.
+- **Throughput**: multiprocess rollout workers + a memoized solver
+  transition table give ~19k games/hour on an M-series laptop — an
+  overnight run is ~100–150k games.
+
+Checkpoints (feature-versioned), `history.jsonl`, `league.json`, `elo.json`,
+and live `status.json` land in `runs/`.
 
 ## Usage
 

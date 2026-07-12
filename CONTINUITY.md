@@ -18,8 +18,18 @@ https://github.com/raisinbranfan1/rummikub-rl
   baselines, parallel simulation, analysis. 67+ tests.
 - **Milestone 2 — DONE (2026-07-11)**: PPO self-play trainer, checkpoints +
   history, FastAPI web UI (Train / Watch / Play / Stats tabs).
-- **Milestone 3 — NEXT**: longer training runs; analysis of learned play at
-  scale (hold-back value, joker timing, opening-rack win probability).
+- **Milestone 3 Stage 1 — DONE (2026-07-11)**: throughput (~19k games/hour:
+  multiprocess rollouts + cached solver transitions, ~12× vs milestone 2) +
+  intelligence upgrades: tile-counting/opponent-signal observations
+  (FEATURE_VERSION 2, 171-dim obs), psychological candidate set (hold-back
+  sweep, hold_joker, initial-meld sandbag, defensive arrangements), league
+  training vs frozen snapshots + greedy (PFSP-lite), margin-shaped reward,
+  Elo ladder (greedy = 1500).
+- **Milestone 3 Stage 2 — NEXT (after an overnight run)**: analysis suite —
+  value-curve overlay on playback, per-turn policy introspection (candidate
+  probabilities), playstyle-evolution dashboards (hold rate, joker
+  retention, defensive usage, draw-when-could-play), matchup matrix,
+  opening-rack analysis, behavior probes, HTML reports.
 
 ## How to run
 
@@ -63,17 +73,26 @@ each eval for playback comparison), `history.jsonl` (iter + eval records),
 - **Random-over-candidates is already strong** (greedy only wins 50.8% vs
   random over 1000 games) because every candidate is solver-optimal. Don't
   expect huge win-rate jumps from RL; the learnable edge is hold-back/draw
-  subtleties. Judge progress vs *greedy* and by margin, not just win rate.
+  subtleties. Judge progress vs *greedy* by Elo/margin, not just win rate.
 - Rummikub is high-variance; evaluations need ≥200 games for ±3% precision.
-- Solver: pure Python, ~1–130 ms/position (worst on huge tables). If RL
-  throughput becomes the bottleneck: multiprocess rollout collection first,
-  then consider a Rust/numba solver port.
-- Self-play games with a sampling policy run ~2.5 s/game; a 200-game run is
-  ~8 min on the owner's machine.
+- Throughput ≈ 19k games/hour (8 workers, M-series). One overnight run
+  ≈ 100–150k games. The dominant per-turn cost is the solver; its
+  `_number_transitions` lru_cache is the key optimization — clearing or
+  keying it wrong is a 5× regression.
+- **FEATURE_VERSION (rl/features.py) gates checkpoints.** Changing any obs
+  or candidate feature requires bumping it, which orphans all prior
+  checkpoints (the UI reports a friendly 409). Old `runs/` must be deleted.
+- Multiprocessing uses spawn: rollout entry points live at module level in
+  `rl/rollout.py`; anything they touch must be picklable/import-safe.
+  Heredoc/`<stdin>` Python cannot spawn workers — use a real script file.
+- League opponents are argmax-frozen; only the learner seat's decisions
+  train in league games. `runs/league.json` tracks per-opponent win rates.
 - `MAX_OPEN_RUNS = 2` per color in the solver: exotic 3-parallel-run
   arrangements are unreachable, harmless in practice (see solver.py docs).
 - Engine invariants are enforced every meld play (`Game._validate_meld_play`)
   — a `RuleViolation` means a solver bug, not a bad agent.
+- Playback/human/eval games run with `holdbacks=4` to match training; a
+  policy evaluated with holdbacks=0 loses its hold/defensive action space.
 
 ## Testing
 

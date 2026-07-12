@@ -26,6 +26,9 @@ Objectives:
 - ``value``: maximize (shed value, rack tiles played); a rack joker sheds 30.
 - ``meld``:  maximize represented meld points (joker = the number it stands
   for) — used for the 30-point initial meld, where the table is empty.
+- ``defensive``: maximize (rack tiles played, −table extendability) — same
+  number of tiles shed, but arrange the table to deny the opponent
+  attachment points (closed run ends, groups of 4). "Blocking" play.
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ from itertools import combinations, product
 
 import numpy as np
 
-from .melds import meld_value
+from .melds import _run_window, is_group, meld_value
 from .tiles import (
     JOKER,
     JOKER_PENALTY,
@@ -49,7 +52,7 @@ from .tiles import (
 RUN_CAP = 3  # capped open-run length in DP state (3 means ">= 3, valid")
 MAX_OPEN_RUNS = 2  # max simultaneously open runs per color (see module doc)
 
-OBJECTIVES = ("tiles", "value", "meld")
+OBJECTIVES = ("tiles", "value", "meld", "defensive")
 
 
 @dataclass
@@ -177,6 +180,63 @@ def _color_options(
 
 # --------------------------------------------------------------- DP core
 
+# One number's full transition set depends only on (open runs, jokers left,
+# table/rack tile counts at that number) — NOT on which number it is. The
+# same keys recur constantly (e.g. "no tiles at this number anywhere", which
+# is most numbers early game) across states, turns, and games, so caching
+# this is the solver's main speed lever.
+
+
+@lru_cache(maxsize=16384)  # ~tens of MB per process; workers each have one
+def _number_transitions(
+    runs: tuple, jt: int, jr: int, m: tuple, o: tuple
+) -> tuple[tuple, ...]:
+    """All transitions: (new_state, rack_real, rack_jokers, ends, starts,
+    small_groups, decision). The last three feed the defensive objective."""
+    total_j = jt + jr
+    out: list[tuple] = []
+    # iterative depth-first product over the 4 colors
+    stack = [(0, total_j, (), (), (), 0, 0, 0)]
+    # (color, jokers_left, acc_runs, acc_g, acc_dec, rack_real, n_ends, n_starts)
+    while stack:
+        c, jl, ar, ag, ad, rr, ne, ns = stack.pop()
+        if c == NUM_COLORS:
+            for jg in range(jl + 1):
+                part = _group_partition(ag, jg)
+                if part is None:
+                    continue
+                j_used = (total_j - jl) + jg
+                t_used = min(j_used, jt)
+                r_used = j_used - t_used
+                small_groups = sum(1 for colors, j in part if len(colors) + j == 3)
+                out.append(
+                    (
+                        (ar, jt - t_used, jr - r_used),
+                        rr,
+                        r_used,
+                        ne,
+                        ns,
+                        small_groups,
+                        (ad, part, jg),
+                    )
+                )
+        else:
+            for new_p, dec, rack_real, jk, g_real in _color_options(runs[c], m[c], o[c], jl):
+                ends, conts, (sr, sj), _ = dec
+                stack.append(
+                    (
+                        c + 1,
+                        jl - jk,
+                        ar + (new_p,),
+                        ag + (g_real,),
+                        ad + (dec,),
+                        rr + rack_real,
+                        ne + len(ends),
+                        ns + sr + sj,
+                    )
+                )
+    return tuple(out)
+
 
 def solve(table: np.ndarray, rack: np.ndarray, objective: str = "tiles") -> Solution | None:
     """Best arrangement of all table tiles plus an optimal rack subset.
@@ -186,7 +246,6 @@ def solve(table: np.ndarray, rack: np.ndarray, objective: str = "tiles") -> Solu
     """
     if objective not in OBJECTIVES:
         raise ValueError(f"unknown objective {objective!r}")
-    tiles_first = objective == "tiles"
     jt0, jr0 = int(table[JOKER]), int(rack[JOKER])
     init_state = (((), (), (), ()), jt0, jr0)
 
@@ -196,52 +255,34 @@ def solve(table: np.ndarray, rack: np.ndarray, objective: str = "tiles") -> Solu
 
     for n in range(1, NUM_NUMBERS + 1):
         idx = n - 1
-        m_c = [int(table[c * NUM_NUMBERS + idx]) for c in range(NUM_COLORS)]
-        o_c = [int(rack[c * NUM_NUMBERS + idx]) for c in range(NUM_COLORS)]
+        m = tuple(int(table[c * NUM_NUMBERS + idx]) for c in range(NUM_COLORS))
+        o = tuple(int(rack[c * NUM_NUMBERS + idx]) for c in range(NUM_COLORS))
         joker_val = n if objective == "meld" else JOKER_PENALTY
+        # extendability deltas (defensive objective): a run ending before
+        # number n has an open high end at n-1 (< 13); a run starting at
+        # n > 1 has an open low end; a 3-tile group can take a 4th color.
+        end_open = 1 if n - 1 < NUM_NUMBERS else 0
+        start_open = 1 if n > 1 else 0
         cur = layers[n]
 
         for state, (score, _, _) in layers[n - 1].items():
             runs, jt, jr = state
-            total_j = jt + jr
-
-            # Recurse over colors, accumulating run states, group feed and score.
-            def rec(c, jokers_left, acc_runs, acc_g, acc_dec, d_tiles, d_value):
-                if c == NUM_COLORS:
-                    for jg in range(jokers_left + 1):
-                        part = _group_partition(acc_g, jg)
-                        if part is None:
-                            continue
-                        j_used = (total_j - jokers_left) + jg
-                        t_used = min(j_used, jt)
-                        r_used = j_used - t_used
-                        new_state = (acc_runs, jt - t_used, jr - r_used)
-                        dt = d_tiles + r_used
-                        dv = d_value + r_used * joker_val
-                        delta = (dt, dv) if tiles_first else (dv, dt)
-                        new_score = (score[0] + delta[0], score[1] + delta[1])
-                        prev = cur.get(new_state)
-                        if prev is None or new_score > prev[0]:
-                            cur[new_state] = (
-                                new_score,
-                                state,
-                                (acc_dec, part, jg),
-                            )
-                    return
-                for new_p, dec, rack_real, jk, g_real in _color_options(
-                    runs[c], m_c[c], o_c[c], jokers_left
-                ):
-                    rec(
-                        c + 1,
-                        jokers_left - jk,
-                        acc_runs + (new_p,),
-                        acc_g + (g_real,),
-                        acc_dec + (dec,),
-                        d_tiles + rack_real,
-                        d_value + rack_real * n,
-                    )
-
-            rec(0, total_j, (), (), (), 0, 0)
+            for new_state, rr, rj, ne, ns, sg, dec in _number_transitions(
+                runs, jt, jr, m, o
+            ):
+                dt = rr + rj
+                if objective == "tiles":
+                    delta = (dt, rr * n + rj * joker_val)
+                elif objective == "value":
+                    delta = (rr * n + rj * joker_val, dt)
+                elif objective == "meld":
+                    delta = ((rr + rj) * n, dt)
+                else:  # defensive: max tiles, then min table extendability
+                    delta = (dt, -(ne * end_open + ns * start_open + sg))
+                new_score = (score[0] + delta[0], score[1] + delta[1])
+                prev = cur.get(new_state)
+                if prev is None or new_score > prev[0]:
+                    cur[new_state] = (new_score, state, dec)
 
     # Final states: every open run must be complete, all table jokers used.
     best_state = None
@@ -346,6 +387,40 @@ def _signature(melds, rack_used):
     )
 
 
+def extendability(melds) -> int:
+    """Heuristic count of attachment points a table offers: open run ends
+    (not at 1/13) and 3-tile groups (a 4th color could join)."""
+    score = 0
+    for meld in melds:
+        window = _run_window(meld)
+        if window is not None:
+            lo = window[1]  # tightest-high placement, same as meld_value
+            score += (1 if lo > 1 else 0) + (1 if lo + len(meld) - 1 < NUM_NUMBERS else 0)
+        elif is_group(meld) and len(meld) == 3:
+            score += 1
+    return score
+
+
+def _hold_priority(k: int, rack_after: np.ndarray) -> float:
+    """How attractive is holding one tile of kind ``k`` back? Face value plus
+    a bonus if the rest of the rack keeps partners for it (pair / run
+    neighbors), i.e. the held tile has future meld potential."""
+    if k == JOKER:
+        return 100.0  # joker holds are always worth offering (separate label)
+    number = k % NUM_NUMBERS + 1
+    color = k // NUM_NUMBERS
+    bonus = 0.0
+    if rack_after[k]:  # still holding its twin
+        bonus += 4.0
+    for other_color in range(NUM_COLORS):  # group partners
+        if other_color != color and rack_after[other_color * NUM_NUMBERS + number - 1]:
+            bonus += 2.0
+    for dn in (-2, -1, 1, 2):  # run neighbors
+        if 1 <= number + dn <= NUM_NUMBERS and rack_after[color * NUM_NUMBERS + number + dn - 1]:
+            bonus += 1.5
+    return number + bonus
+
+
 def enumerate_plays(
     table: np.ndarray,
     rack: np.ndarray,
@@ -358,52 +433,75 @@ def enumerate_plays(
     rack-only meld sets worth >= 30 points; ``Play.melds`` then contains only
     the new melds (the engine appends them to the untouched table).
 
-    ``holdbacks``: additionally offer up to this many variants of the max
-    play that each hold back one played tile (highest face values first) —
-    the hook that lets an RL agent learn to keep tiles.
+    ``holdbacks`` > 0 widens the action space with the "psychological" plays:
+
+    - up to ``holdbacks`` variants of the max play that each keep one played
+      tile back (sandbagging), prioritized by the held tile's face value and
+      remaining meld potential;
+    - a ``hold_joker`` variant whenever the max play would spend a rack
+      joker (joker timing);
+    - a ``defensive`` arrangement (same tiles, table arranged to minimize
+      opponent attachment points);
+    - initial-meld hold-back variants that still clear 30 points.
     """
     plays: list[Play] = []
     seen = set()
 
-    def add(label: str, sol: Solution | None):
+    def add(label: str, sol: Solution | None) -> bool:
         if sol is None or sol.tiles == 0:
-            return
-        new_melds = sol.melds
-        sig = _signature(new_melds, sol.rack_used)
+            return False
+        sig = _signature(sol.melds, sol.rack_used)
         if sig in seen:
-            return
+            return False
         seen.add(sig)
         plays.append(
             Play(
                 action="meld",
                 label=label,
-                melds=new_melds,
+                melds=sol.melds,
                 rack_used=sol.rack_used,
                 tiles=sol.tiles,
                 shed_value=sol.shed_value,
             )
         )
+        return True
+
+    def hold_variants(base: Solution, solve_args: tuple, label_prefix: str = "hold",
+                      min_meld_points: int = 0) -> None:
+        if base.tiles <= 1:
+            return
+        rack_after = rack - base.rack_used
+        played_kinds = [int(k) for k in np.nonzero(base.rack_used)[0]]
+        if int(base.rack_used[JOKER]) and JOKER in played_kinds:
+            reduced = rack.copy()
+            reduced[JOKER] -= 1
+            sol = solve(solve_args[0], reduced, solve_args[1])
+            if sol is not None and sol.meld_points >= min_meld_points:
+                add("hold_joker", sol)
+            played_kinds.remove(JOKER)
+        played_kinds.sort(key=lambda k: -_hold_priority(k, rack_after))
+        for k in played_kinds[:holdbacks]:
+            reduced = rack.copy()
+            reduced[k] -= 1
+            sol = solve(solve_args[0], reduced, solve_args[1])
+            if sol is not None and sol.meld_points >= min_meld_points:
+                add(f"{label_prefix}_{k}", sol)
 
     if not has_melded:
-        sol = solve(empty_counts(), rack, "meld")
+        empty = empty_counts()
+        sol = solve(empty, rack, "meld")
         if sol is not None and sol.meld_points >= INITIAL_MELD_MIN:
             add("initial", sol)
+            if holdbacks:
+                hold_variants(sol, (empty, "meld"), label_prefix="initial_hold",
+                              min_meld_points=INITIAL_MELD_MIN)
     else:
         sol_t = solve(table, rack, "tiles")
         add("max_tiles", sol_t)
-        sol_v = solve(table, rack, "value")
-        add("max_value", sol_v)
-        if holdbacks and sol_t is not None and sol_t.tiles > 1:
-            played = [
-                int(k)
-                for k in np.nonzero(sol_t.rack_used)[0]
-                if k != JOKER
-            ]
-            played.sort(key=lambda k: -(k % NUM_NUMBERS + 1))
-            for k in played[:holdbacks]:
-                reduced = rack.copy()
-                reduced[k] -= 1
-                add(f"hold_{k}", solve(table, reduced, "tiles"))
+        add("max_value", solve(table, rack, "value"))
+        if holdbacks and sol_t is not None:
+            add("defensive", solve(table, rack, "defensive"))
+            hold_variants(sol_t, (table, "tiles"))
 
     plays.append(DRAW)
     return plays

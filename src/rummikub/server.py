@@ -40,7 +40,7 @@ _net_cache: dict[str, tuple[float, PolicyNet]] = {}
 
 def load_policy_net(name: str) -> PolicyNet:
     """Load a checkpoint by name ('latest' or 'ckpt_0000200'), with caching."""
-    import torch
+    from .rl.ppo import CheckpointVersionError, load_checkpoint
 
     path = RUNS_DIR / "checkpoints" / f"{name}.pt"
     if not path.exists():
@@ -49,7 +49,10 @@ def load_policy_net(name: str) -> PolicyNet:
     cached = _net_cache.get(name)
     if cached and cached[0] == mtime:
         return cached[1]
-    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    try:
+        ckpt = load_checkpoint(path)
+    except CheckpointVersionError as e:
+        raise HTTPException(409, str(e)) from None
     net = PolicyNet()
     net.load_state_dict(ckpt["model"])
     net.eval()
@@ -203,13 +206,22 @@ def stop_training() -> dict:
 @app.get("/api/history")
 def history() -> dict:
     path = RUNS_DIR / "history.jsonl"
-    if not path.exists():
-        return {"iters": [], "evals": []}
-    iters, evals = [], []
-    for line in path.read_text().splitlines():
-        rec = json.loads(line)
-        (evals if rec.get("type") == "eval" else iters).append(rec)
-    return {"iters": iters, "evals": evals}
+    out = {"iters": [], "evals": [], "league": {}, "elo": {}}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            rec = json.loads(line)
+            kind = rec.get("type")
+            if kind == "eval":
+                out["evals"].append(rec)
+            elif kind == "iter":
+                out["iters"].append(rec)
+    league_path = RUNS_DIR / "league.json"
+    if league_path.exists():
+        out["league"] = json.loads(league_path.read_text())
+    elo_path = RUNS_DIR / "elo.json"
+    if elo_path.exists():
+        out["elo"] = json.loads(elo_path.read_text())
+    return out
 
 
 # ------------------------------------------------------------ playback
@@ -226,7 +238,8 @@ def playback(req: PlaybackRequest) -> dict:
     seed = req.seed if req.seed is not None else int(np.random.default_rng().integers(1, 10**9))
     spec_b = req.model_a if req.model_b == "self" else req.model_b
     agents = [build_agent(req.model_a, seed=seed), build_agent(spec_b, seed=seed + 1)]
-    game = Game(agents, seed=seed, first_player=seed % 2, record_playback=True)
+    # holdbacks=4 matches training: trained policies get their full action space
+    game = Game(agents, seed=seed, first_player=seed % 2, record_playback=True, holdbacks=4)
     result = game.play()
     return {
         "seed": seed,
@@ -282,7 +295,11 @@ def new_game(req: NewGameRequest) -> dict:
     ai = build_agent(req.model, seed=seed)
     agents = [None, ai]
     game = Game(
-        agents, seed=seed, first_player=0 if req.human_first else 1, record_playback=True
+        agents,
+        seed=seed,
+        first_player=0 if req.human_first else 1,
+        record_playback=True,
+        holdbacks=4,  # human + policy both get the full candidate set
     )
     game_id = uuid.uuid4().hex[:12]
     session = {"game": game, "human_seat": human_seat, "model": req.model}
@@ -335,7 +352,7 @@ def evaluate(req: EvalRequest) -> dict:
         opp = make_agent(req.opponent, seed=70_000 + i)
         seats = [agent, opp] if i % 2 == 0 else [opp, agent]
         me = 0 if i % 2 == 0 else 1
-        result = Game(seats, seed=30_000 + i, first_player=i % 2).play()
+        result = Game(seats, seed=30_000 + i, first_player=i % 2, holdbacks=4).play()
         wins += result.winner == me
         margins.append(result.scores[me])
     return {

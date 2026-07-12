@@ -42,6 +42,7 @@ def main() -> None:
             "started": started,
             "elapsed_s": round(elapsed, 1),
             "eta_s": round((args.games - done) / rate, 1) if rate > 0 else None,
+            "games_per_hour": round(rate * 3600, 1),
             "last_eval": last_eval,
             "pid": __import__("os").getpid(),
         }

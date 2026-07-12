@@ -21,7 +21,7 @@ import torch.nn as nn
 from ..agents.base import Agent
 from .features import CAND_DIM, MAX_CANDS, OBS_DIM, featurize_step
 
-HIDDEN = 128
+HIDDEN = 192
 
 
 class PolicyNet(nn.Module):

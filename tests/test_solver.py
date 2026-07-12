@@ -219,3 +219,89 @@ def test_holdback_variants():
 def test_draw_always_last():
     plays = enumerate_plays(cv("R4 R5 R6"), cv("B1"), has_melded=True)
     assert [p.action for p in plays] == ["draw"]
+
+
+# ------------------------------------------------------------ stage 1: psych plays
+
+
+def test_defensive_objective_produces_valid_arrangement():
+    from rummikub.solver import extendability
+
+    # R1..R8 can be one long run (2 open ends... high end open) or two runs.
+    table, rack = cv("R1 R2 R3 R4 R5 R6"), cv("R7 R8")
+    sol_t = solve(table, rack, "tiles")
+    sol_d = solve(table, rack, "defensive")
+    check_solution(sol_t, table, rack)
+    check_solution(sol_d, table, rack)
+    assert sol_d.tiles == sol_t.tiles  # defense never costs tiles
+    assert extendability(sol_d.melds) <= extendability(sol_t.melds)
+
+
+def test_defensive_prefers_group_of_four():
+    # Table: 3-color group of 9s + rack O9: defensive closes the group.
+    table, rack = cv("R9 B9 K9"), cv("O9")
+    sol = solve(table, rack, "defensive")
+    check_solution(sol, table, rack)
+    assert sol.tiles == 1
+    assert len(sol.melds) == 1 and len(sol.melds[0]) == 4
+
+
+def test_extendability_helper():
+    from rummikub.solver import extendability
+    from rummikub.tiles import parse_tiles
+
+    assert extendability([tuple(parse_tiles("R1 R2 R3"))]) == 1  # only high end open
+    assert extendability([tuple(parse_tiles("R11 R12 R13"))]) == 1  # only low end
+    assert extendability([tuple(parse_tiles("R5 R6 R7"))]) == 2
+    assert extendability([tuple(parse_tiles("R9 B9 K9"))]) == 1  # 4th color fits
+    assert extendability([tuple(parse_tiles("R9 B9 K9 O9"))]) == 0
+
+
+def test_hold_joker_candidate():
+    # Max play spends the joker (R4 R5 J run); hold_joker keeps it, playing
+    # nothing else... then no play - so give an alternative meld too.
+    rack = cv("R4 R5 J B7 K7 O7")
+    plays = enumerate_plays(cv(""), rack, has_melded=True, holdbacks=4)
+    labels = {p.label for p in plays}
+    assert "max_tiles" in labels
+    assert "hold_joker" in labels
+    hj = next(p for p in plays if p.label == "hold_joker")
+    assert hj.rack_used[52] == 0  # joker stays on the rack
+
+
+def test_holdback_sweep_offers_variants():
+    table = cv("R8 R9 R10")
+    rack = cv("R11 R12 B4 K4")
+    plays = enumerate_plays(table, rack, has_melded=True, holdbacks=3)
+    labels = [p.label for p in plays]
+    assert labels[0] == "max_tiles"
+    assert plays[0].tiles == 2  # R11 R12 extend the run
+    hold = [p for p in plays if p.label.startswith("hold_")]
+    assert hold, "expected hold-back variants"
+    for p in hold:
+        assert p.tiles < plays[0].tiles  # holding back sheds fewer tiles
+
+
+def test_initial_meld_sandbag_variants():
+    # 13s group (39 pts) + 5s group (15): max dumps both; sandbag keeps one.
+    rack = cv("R13 B13 K13 R5 B5 K5")
+    plays = enumerate_plays(cv(""), rack, has_melded=False, holdbacks=4)
+    labels = [p.label for p in plays]
+    assert labels[0] == "initial"
+    initial = plays[0]
+    assert initial.tiles == 6  # max play uses all
+    sandbags = [p for p in plays if p.label.startswith("initial_hold")]
+    assert sandbags, "expected initial-meld hold-back variants"
+    for p in sandbags:
+        # every sandbag variant must itself clear 30
+        from rummikub.melds import meld_value
+
+        assert sum(meld_value(m) for m in p.melds) >= 30
+
+
+def test_max_cands_covers_new_candidates():
+    from rummikub.rl.features import MAX_CANDS
+
+    table, rack = cv("R4 R5 R6"), cv("R7 R8 B7 K7 O7 J B1 B2 B3")
+    plays = enumerate_plays(table, rack, has_melded=True, holdbacks=6)
+    assert len(plays) <= MAX_CANDS

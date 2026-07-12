@@ -18,6 +18,7 @@ Rules implemented (base/Sabra Rummikub):
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,6 +26,7 @@ import numpy as np
 from .melds import is_valid_meld
 from .solver import Play, enumerate_plays
 from .tiles import (
+    JOKER,
     JOKER_PENALTY,
     counts_from_kinds,
     counts_value,
@@ -96,6 +98,10 @@ class Game:
         self.current = first_player
         self.turn = 0
         self.records: list[TurnRecord] = []
+        # per-player behavioral signals (cheap to maintain, used in obs)
+        self.recent_actions: list[deque] = [deque(maxlen=5) for _ in range(self.n)]
+        self.last_meld_turn = [0] * self.n
+        self.draws_total = [0] * self.n
         self.record_playback = record_playback
         self.snapshots: list[dict] = []
         if record_playback:
@@ -104,16 +110,31 @@ class Game:
     # ------------------------------------------------------------ helpers
 
     def observation(self, player: int) -> dict:
-        """What the acting player may legally know."""
+        """What the acting player may legally know.
+
+        Includes everything a card-counting human could track: the unseen
+        tile distribution (deck minus table minus own rack — split between
+        the opponents' racks and the pool) and opponent behavior signals
+        (recent draws reveal they had no play; time since their last meld).
+        """
+        others = [p for p in range(self.n) if p != player]
         return {
             "player": player,
             "rack": self.racks[player].copy(),
             "table": self.table.copy(),
             "table_melds": list(self.table_melds),
             "has_melded": self.has_melded[player],
-            "opponent_rack_sizes": [
-                int(self.racks[p].sum()) for p in range(self.n) if p != player
+            "opponent_rack_sizes": [int(self.racks[p].sum()) for p in others],
+            "opponents_have_melded": [self.has_melded[p] for p in others],
+            "unseen": full_deck_counts() - self.table - self.racks[player],
+            "opp_recent_draws": [
+                sum(1 for a in self.recent_actions[p] if a != "meld") for p in others
             ],
+            "opp_turns_since_meld": [
+                (self.turn - self.last_meld_turn[p]) // self.n for p in others
+            ],
+            "opp_draws_total": [self.draws_total[p] for p in others],
+            "table_jokers": int(self.table[JOKER]),
             "pool_size": len(self.pool),
             "turn": self.turn,
         }
@@ -201,6 +222,11 @@ class Game:
             action, label = "pass", "pass"
             tiles_played = value_shed = 0
 
+        self.recent_actions[p].append(action)
+        if action == "meld":
+            self.last_meld_turn[p] = self.turn
+        elif action == "draw":
+            self.draws_total[p] += 1
         self.records.append(
             TurnRecord(
                 turn=self.turn,
