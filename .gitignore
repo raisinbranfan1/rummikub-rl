@@ -11,9 +11,10 @@ build/
 .ruff_cache/
 uv.lock
 
-# Simulation outputs
+# Simulation / training outputs
 data/
 outputs/
+runs/
 *.parquet
 
 # OS / editors

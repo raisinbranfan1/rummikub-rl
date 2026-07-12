@@ -31,6 +31,7 @@ from .tiles import (
     empty_counts,
     full_deck_counts,
     kinds_from_counts,
+    tile_name,
 )
 
 RACK_SIZE = 14
@@ -67,10 +68,18 @@ class RuleViolation(AssertionError):
 class Game:
     """One seeded round of Rummikub between ``len(agents)`` players (2-4)."""
 
-    def __init__(self, agents, seed: int, first_player: int = 0, holdbacks: int = 0):
+    def __init__(
+        self,
+        agents,
+        seed: int,
+        first_player: int = 0,
+        holdbacks: int = 0,
+        record_playback: bool = False,
+    ):
         if not (2 <= len(agents) <= 4):
             raise ValueError("Rummikub supports 2-4 players")
-        self.agents = agents
+        self.agents = agents  # an entry may be None: that seat must supply
+        # its choice via step(external_choice=...) — used for human play
         self.n = len(agents)
         self.seed = seed
         self.holdbacks = holdbacks
@@ -87,6 +96,10 @@ class Game:
         self.current = first_player
         self.turn = 0
         self.records: list[TurnRecord] = []
+        self.record_playback = record_playback
+        self.snapshots: list[dict] = []
+        if record_playback:
+            self.snapshots.append(self._snapshot(action="deal", label="deal", player=-1))
 
     # ------------------------------------------------------------ helpers
 
@@ -102,6 +115,29 @@ class Game:
                 int(self.racks[p].sum()) for p in range(self.n) if p != player
             ],
             "pool_size": len(self.pool),
+            "turn": self.turn,
+        }
+
+    def candidates(self) -> list[Play]:
+        """Candidate plays for the player to move (for external drivers)."""
+        p = self.current
+        return enumerate_plays(
+            self.table, self.racks[p], self.has_melded[p], holdbacks=self.holdbacks
+        )
+
+    def _snapshot(self, action: str, label: str, player: int, tiles_played: int = 0) -> dict:
+        return {
+            "turn": self.turn,
+            "player": player,
+            "action": action,
+            "label": label,
+            "tiles_played": tiles_played,
+            "melds": [[tile_name(k) for k in meld] for meld in self.table_melds],
+            "racks": [
+                [tile_name(k) for k in kinds_from_counts(r)] for r in self.racks
+            ],
+            "pool_size": len(self.pool),
+            "next_player": self.current,
         }
 
     def _validate_meld_play(self, player: int, play: Play) -> None:
@@ -126,14 +162,23 @@ class Game:
 
     # ------------------------------------------------------------ turn loop
 
-    def step(self) -> int | None:
-        """Play one turn. Returns the winner if the game ended, else None."""
+    def step(self, external_choice: int | None = None) -> int | None:
+        """Play one turn. Returns the winner if the game ended, else None.
+
+        ``external_choice`` supplies the move for an agent-less seat (human
+        play through the UI); it indexes into :meth:`candidates`.
+        """
         p = self.current
         self.turn += 1
         plays = enumerate_plays(
             self.table, self.racks[p], self.has_melded[p], holdbacks=self.holdbacks
         )
-        choice = self.agents[p].choose(self.observation(p), plays)
+        if external_choice is not None:
+            choice = external_choice
+        elif self.agents[p] is not None:
+            choice = self.agents[p].choose(self.observation(p), plays)
+        else:
+            raise ValueError(f"seat {p} has no agent; pass external_choice")
         play = plays[choice]
 
         if play.action == "meld":
@@ -171,6 +216,10 @@ class Game:
             )
         )
         self.current = (p + 1) % self.n
+        if self.record_playback:
+            self.snapshots.append(
+                self._snapshot(action=action, label=label, player=p, tiles_played=tiles_played)
+            )
 
         if self.racks[p].sum() == 0:
             return p

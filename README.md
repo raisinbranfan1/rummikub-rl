@@ -51,13 +51,44 @@ It is exact under a ≤ 2-open-runs-per-color restriction (see the module
 docstring in `solver.py`), handles both jokers in the DP state, and
 reconstructs the concrete new table arrangement for every candidate play.
 
+## The web interface
+
+```bash
+uv run uvicorn rummikub.server:app --port 8765   # open http://localhost:8765
+```
+
+Four tabs, designed for a "sit down and use it daily" workflow:
+
+- **Train** — pick a number of self-play games, hit start; live progress bar,
+  lifetime game counter, ETA, and evaluation history. Training runs as a
+  subprocess and survives page reloads; it resumes from the latest
+  checkpoint automatically.
+- **Watch** — play any checkpoint against itself, greedy, random, or an
+  older checkpoint, then step through the full game turn by turn (slider +
+  auto-play), seeing both racks and every table rearrangement.
+- **Play** — take a seat against the current model: your rack, the table,
+  and solver-enumerated candidate moves as buttons.
+- **Stats** — win-rate-vs-training-games charts, self-play game length, and
+  on-demand evaluations against the baselines.
+
+## RL design
+
+PPO self-play (`src/rummikub/rl/`): both seats sample from the current
+policy; terminal ±1 reward with GAE. The policy is a small candidate-scorer
+network — an MLP encodes the observation (rack/table count vectors + game
+scalars), scores each solver candidate, and a value head estimates the
+state. During training the solver also offers *hold-back* variants of the
+max play, so the policy can learn to keep tiles — the strategic dimension
+the solver alone can't decide. Checkpoints, `history.jsonl`, and live
+`status.json` land in `runs/`.
+
 ## Usage
 
 Requires Python ≥ 3.11 and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync
-uv run pytest                          # 67 tests: rules, solver, invariants
+uv run pytest                          # rules, solver, invariants, RL
 
 # simulate 1000 greedy-vs-random games in parallel
 uv run python scripts/run_sim.py --games 1000 --agents greedy random --seed 42
@@ -94,13 +125,14 @@ precisely what milestone 2's RL policy will target.
 
 ## Roadmap
 
-- **Milestone 1 (this repo)**: engine + solver + baselines + simulation + analysis.
-- **Milestone 2 — RL self-play**: Gymnasium env wrapping the engine
-  (observation: rack/table count vectors, opponent rack sizes, pool size;
-  action: index into solver candidates incl. hold-back variants), PPO
-  self-play with league/elo evaluation against the greedy baseline.
-- **Milestone 3 — analysis at scale**: value of holding tiles vs. shedding,
-  joker timing, initial-meld tempo, opening-rack win-probability estimates.
+- **Milestone 1 — done**: engine + solver + baselines + simulation + analysis.
+- **Milestone 2 — done**: PPO self-play training + checkpoints + web UI
+  (train / watch / play / stats).
+- **Milestone 3 — next**: long training runs and analysis of learned play at
+  scale — value of holding tiles vs. shedding, joker timing, initial-meld
+  tempo, opening-rack win-probability estimates.
 - Performance work as needed: the solver is pure Python (~1–100 ms per
-  position); candidates are Rust/numba ports or aggressive caching if RL
-  throughput demands it.
+  position); candidates are multiprocess rollouts, then Rust/numba ports if
+  RL throughput demands it.
+
+See `CONTINUITY.md` for full project state and architecture decisions.

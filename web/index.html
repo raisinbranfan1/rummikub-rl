@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rummikub RL</title>
+<style>
+  :root {
+    --bg: #101418; --panel: #1a2026; --panel2: #232b33; --text: #e8ecef;
+    --muted: #8a97a3; --accent: #4da3ff; --good: #3fbf6f; --bad: #e05d5d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 24px; padding: 14px 22px;
+           background: var(--panel); border-bottom: 1px solid #2c343d; }
+  header h1 { font-size: 18px; margin: 0; letter-spacing: .5px; }
+  nav button { background: none; border: none; color: var(--muted); font-size: 15px;
+               padding: 8px 14px; cursor: pointer; border-radius: 8px; }
+  nav button.active { color: var(--text); background: var(--panel2); }
+  main { max-width: 1060px; margin: 0 auto; padding: 22px; }
+  .card { background: var(--panel); border: 1px solid #2c343d; border-radius: 12px;
+          padding: 18px 20px; margin-bottom: 18px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: var(--muted);
+             text-transform: uppercase; letter-spacing: 1px; }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  label { color: var(--muted); font-size: 13px; }
+  input[type=number], select { background: var(--panel2); color: var(--text);
+      border: 1px solid #39434e; border-radius: 8px; padding: 7px 10px; font-size: 14px; }
+  button.action { background: var(--accent); color: #06121f; border: none; font-weight: 600;
+      border-radius: 8px; padding: 9px 18px; cursor: pointer; font-size: 14px; }
+  button.action:disabled { opacity: .4; cursor: default; }
+  button.ghost { background: var(--panel2); color: var(--text); border: 1px solid #39434e;
+      border-radius: 8px; padding: 8px 14px; cursor: pointer; }
+  .progress { height: 14px; background: var(--panel2); border-radius: 7px; overflow: hidden; }
+  .progress > div { height: 100%; background: var(--accent); width: 0%; transition: width .4s; }
+  .stat { font-size: 13px; color: var(--muted); }
+  .stat b { color: var(--text); font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #2c343d; }
+  th { color: var(--muted); font-weight: 500; }
+  /* tiles */
+  .tile { display: inline-flex; align-items: center; justify-content: center;
+      width: 30px; height: 40px; border-radius: 6px; background: #f4efe6; color: #333;
+      font-weight: 700; font-size: 15px; margin: 2px; box-shadow: 0 1px 2px rgba(0,0,0,.4);
+      position: relative; }
+  .tile.small { width: 24px; height: 32px; font-size: 12px; }
+  .tile.R { color: #c62828; } .tile.B { color: #1565c0; }
+  .tile.K { color: #212121; } .tile.O { color: #ef6c00; }
+  .tile.J { color: #7b1fa2; }
+  .meld { display: inline-flex; padding: 4px 6px; margin: 4px; background: var(--panel2);
+      border-radius: 8px; }
+  .board { min-height: 90px; }
+  .candbtn { display: block; width: 100%; text-align: left; margin: 6px 0;
+      background: var(--panel2); border: 1px solid #39434e; color: var(--text);
+      border-radius: 8px; padding: 10px 14px; cursor: pointer; font-size: 14px; }
+  .candbtn:hover { border-color: var(--accent); }
+  .log { font-size: 13px; color: var(--muted); max-height: 130px; overflow-y: auto; }
+  .banner { padding: 10px 14px; border-radius: 8px; margin-bottom: 12px; font-weight: 600; }
+  .banner.win { background: #14351f; color: var(--good); }
+  .banner.lose { background: #3a1a1a; color: var(--bad); }
+  .hidden { display: none; }
+  .slider-row { display: flex; gap: 10px; align-items: center; margin: 10px 0; }
+  input[type=range] { flex: 1; }
+  svg.chart { width: 100%; height: 220px; background: var(--panel2); border-radius: 8px; }
+  .legend { font-size: 12px; color: var(--muted); }
+  .legend span { margin-right: 16px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 5px; margin-right: 5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🁫 Rummikub RL</h1>
+  <nav>
+    <button data-tab="train" class="active">Train</button>
+    <button data-tab="watch">Watch</button>
+    <button data-tab="play">Play</button>
+    <button data-tab="stats">Stats</button>
+  </nav>
+</header>
+<main>
+
+<!-- ============================== TRAIN =============================== -->
+<section id="tab-train">
+  <div class="card">
+    <h2>Training</h2>
+    <div class="row">
+      <label>Self-play games <input id="train-games" type="number" value="200" min="1" max="100000" step="50"></label>
+      <button class="action" id="train-start">Start training</button>
+      <button class="ghost" id="train-stop">Stop</button>
+      <span class="stat" id="train-note"></span>
+    </div>
+    <div style="margin-top:14px">
+      <div class="progress"><div id="train-bar"></div></div>
+      <div class="row" style="margin-top:8px">
+        <span class="stat">This run: <b id="train-done">–</b></span>
+        <span class="stat">Lifetime games: <b id="train-total">–</b></span>
+        <span class="stat">Elapsed: <b id="train-elapsed">–</b></span>
+        <span class="stat">ETA: <b id="train-eta">–</b></span>
+        <span class="stat">State: <b id="train-state">idle</b></span>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <span class="stat">Last eval — vs greedy: <b id="eval-greedy">–</b></span>
+        <span class="stat">vs random: <b id="eval-random">–</b></span>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Evaluation history</h2>
+    <table id="eval-table"><thead><tr>
+      <th>Lifetime games</th><th>Opponent</th><th>Win rate</th><th>Mean margin</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+</section>
+
+<!-- ============================== WATCH =============================== -->
+<section id="tab-watch" class="hidden">
+  <div class="card">
+    <h2>Watch a game</h2>
+    <div class="row">
+      <label>Player A <select id="watch-a"></select></label>
+      <label>Player B <select id="watch-b"></select></label>
+      <label>Seed <input id="watch-seed" type="number" placeholder="random" style="width:110px"></label>
+      <button class="action" id="watch-go">Play game</button>
+      <span class="stat" id="watch-info"></span>
+    </div>
+  </div>
+  <div class="card hidden" id="watch-view">
+    <h2 id="watch-title">Playback</h2>
+    <div class="slider-row">
+      <button class="ghost" id="pb-prev">←</button>
+      <input type="range" id="pb-slider" min="0" max="0" value="0">
+      <button class="ghost" id="pb-next">→</button>
+      <button class="ghost" id="pb-auto">▶ Auto</button>
+    </div>
+    <div class="stat" id="pb-caption" style="margin-bottom:8px"></div>
+    <div class="stat">Table</div>
+    <div class="board" id="pb-board"></div>
+    <div class="stat" style="margin-top:10px">Rack — Player A (<span id="pb-a-name"></span>)</div>
+    <div id="pb-rack0"></div>
+    <div class="stat" style="margin-top:10px">Rack — Player B (<span id="pb-b-name"></span>)</div>
+    <div id="pb-rack1"></div>
+  </div>
+</section>
+
+<!-- ============================== PLAY ================================ -->
+<section id="tab-play" class="hidden">
+  <div class="card">
+    <h2>Play against the AI</h2>
+    <div class="row">
+      <label>Opponent <select id="play-model"></select></label>
+      <label><input type="checkbox" id="play-first" checked> I go first</label>
+      <button class="action" id="play-new">New game</button>
+      <span class="stat" id="play-info"></span>
+    </div>
+  </div>
+  <div class="card hidden" id="play-view">
+    <div id="play-banner"></div>
+    <div class="row">
+      <span class="stat">Opponent tiles: <b id="play-opp"></b></span>
+      <span class="stat">Pool: <b id="play-pool"></b></span>
+      <span class="stat" id="play-melded"></span>
+    </div>
+    <div class="stat" style="margin-top:10px">Table</div>
+    <div class="board" id="play-board"></div>
+    <div class="stat" style="margin-top:10px">Your rack</div>
+    <div id="play-rack"></div>
+    <div class="stat" style="margin-top:12px">Your move</div>
+    <div id="play-cands"></div>
+    <div class="stat" style="margin-top:12px">Game log</div>
+    <div class="log" id="play-log"></div>
+  </div>
+</section>
+
+<!-- ============================== STATS =============================== -->
+<section id="tab-stats" class="hidden">
+  <div class="card">
+    <h2>Win rate vs lifetime training games</h2>
+    <div class="legend">
+      <span><span class="dot" style="background:#4da3ff"></span>vs greedy</span>
+      <span><span class="dot" style="background:#3fbf6f"></span>vs random</span>
+      <span><span class="dot" style="background:#8a97a3"></span>50% line</span>
+    </div>
+    <svg class="chart" id="chart-winrate" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="card">
+    <h2>Self-play game length (per training iteration)</h2>
+    <svg class="chart" id="chart-turns" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="card">
+    <h2>Evaluate now</h2>
+    <div class="row">
+      <label>Model <select id="stats-model"></select></label>
+      <label>Opponent <select id="stats-opp">
+        <option>greedy</option><option>random</option></select></label>
+      <label>Games <input id="stats-games" type="number" value="30" min="2" max="200" style="width:80px"></label>
+      <button class="action" id="stats-eval">Run evaluation</button>
+      <span class="stat" id="stats-result"></span>
+    </div>
+  </div>
+</section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, body) => {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)});
+  if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.detail || res.statusText); }
+  return res.json();
+};
+
+/* ------------------------------ tabs ------------------------------ */
+document.querySelectorAll("nav button").forEach(btn => btn.onclick = () => {
+  document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
+  btn.classList.add("active");
+  ["train","watch","play","stats"].forEach(t => $("tab-" + t).classList.add("hidden"));
+  $("tab-" + btn.dataset.tab).classList.remove("hidden");
+  if (btn.dataset.tab === "stats") refreshStats();
+});
+
+/* ------------------------------ tiles ------------------------------ */
+function tileHTML(name, small) {
+  const cls = name === "J" ? "J" : name[0];
+  const text = name === "J" ? "★" : name.slice(1);
+  return `<span class="tile ${cls}${small ? " small" : ""}">${text}</span>`;
+}
+const meldHTML = (meld, small) =>
+  `<span class="meld">${meld.map(t => tileHTML(t, small)).join("")}</span>`;
+
+/* ------------------------------ model selects ------------------------------ */
+async function fillModelSelects() {
+  const st = await api("/api/status");
+  const opts = [];
+  if (st.has_latest) opts.push(["latest", "AI (latest)"]);
+  (st.checkpoints || []).slice().reverse().forEach(c =>
+    opts.push([c, "AI @ " + parseInt(c.replace("ckpt_", ""), 10) + " games"]));
+  opts.push(["greedy", "Greedy bot"], ["random", "Random bot"]);
+  for (const id of ["watch-a", "watch-b", "play-model", "stats-model"]) {
+    const sel = $(id), prev = sel.value;
+    sel.innerHTML = "";
+    const list = id === "watch-b" ? [["self", "Same as A"], ...opts] : opts;
+    for (const [v, label] of list) {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = label; sel.appendChild(o);
+    }
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+  }
+  return st;
+}
+
+/* ------------------------------ train tab ------------------------------ */
+let polling = null;
+function fmtDur(s) {
+  if (s == null) return "–";
+  s = Math.round(s);
+  return s >= 3600 ? `${(s/3600).toFixed(1)}h` : s >= 60 ? `${Math.floor(s/60)}m ${s%60}s` : `${s}s`;
+}
+async function refreshTrainStatus() {
+  try {
+    const st = await api("/api/status");
+    $("train-state").textContent = st.state || "idle";
+    if (st.run_games) {
+      $("train-done").textContent = `${st.done} / ${st.run_games} games`;
+      $("train-bar").style.width = (100 * st.done / st.run_games) + "%";
+      $("train-elapsed").textContent = fmtDur(st.elapsed_s);
+      $("train-eta").textContent = st.state === "running" ? fmtDur(st.eta_s) : "–";
+    }
+    if (st.total_games != null) $("train-total").textContent = st.total_games;
+    const le = st.last_eval || {};
+    if (le.greedy) $("eval-greedy").textContent = (100 * le.greedy.win_rate).toFixed(0) + "%";
+    if (le.random) $("eval-random").textContent = (100 * le.random.win_rate).toFixed(0) + "%";
+    $("train-start").disabled = st.state === "running";
+    if (st.state !== "running" && polling) { clearInterval(polling); polling = null; loadEvalTable(); fillModelSelects(); }
+    return st;
+  } catch (e) { $("train-note").textContent = e.message; }
+}
+function startPolling() { if (!polling) polling = setInterval(refreshTrainStatus, 2000); }
+$("train-start").onclick = async () => {
+  try {
+    $("train-note").textContent = "";
+    await api("/api/train", {games: parseInt($("train-games").value, 10)});
+    startPolling(); refreshTrainStatus();
+  } catch (e) { $("train-note").textContent = e.message; }
+};
+$("train-stop").onclick = async () => { await api("/api/train/stop", {}); refreshTrainStatus(); };
+
+async function loadEvalTable() {
+  const h = await api("/api/history");
+  const tb = $("eval-table").querySelector("tbody");
+  tb.innerHTML = "";
+  h.evals.slice().reverse().slice(0, 30).forEach(e => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${e.total_games}</td><td>${e.opponent}</td>
+      <td>${(100 * e.win_rate).toFixed(1)}%</td><td>${e.mean_margin.toFixed(1)}</td>`;
+    tb.appendChild(tr);
+  });
+}
+
+/* ------------------------------ watch tab ------------------------------ */
+let pb = null, pbTimer = null;
+$("watch-go").onclick = async () => {
+  $("watch-info").textContent = "playing…";
+  try {
+    const seedV = $("watch-seed").value;
+    pb = await api("/api/playback", {
+      model_a: $("watch-a").value, model_b: $("watch-b").value,
+      seed: seedV ? parseInt(seedV, 10) : null});
+    $("watch-info").textContent =
+      `winner: Player ${pb.winner === 0 ? "A" : "B"} in ${pb.turns} turns (seed ${pb.seed})`;
+    $("watch-view").classList.remove("hidden");
+    $("pb-a-name").textContent = pb.players[0];
+    $("pb-b-name").textContent = pb.players[1];
+    const slider = $("pb-slider");
+    slider.max = pb.snapshots.length - 1; slider.value = 0;
+    renderSnap(0);
+  } catch (e) { $("watch-info").textContent = e.message; }
+};
+function renderSnap(i) {
+  if (!pb) return;
+  const s = pb.snapshots[i];
+  $("pb-slider").value = i;
+  const who = s.player < 0 ? "deal" : (s.player === 0 ? "Player A" : "Player B");
+  const what = s.action === "meld" ? `played ${s.tiles_played} tiles (${s.label})`
+              : s.action === "deal" ? "tiles dealt" : s.action === "draw" ? "drew a tile" : "passed";
+  $("pb-caption").textContent = `Turn ${s.turn}/${pb.turns}: ${who} ${what} — pool ${s.pool_size}`;
+  $("pb-board").innerHTML = s.melds.map(m => meldHTML(m, true)).join("") || "<span class='stat'>(empty)</span>";
+  $("pb-rack0").innerHTML = s.racks[0].map(t => tileHTML(t, true)).join("");
+  $("pb-rack1").innerHTML = s.racks[1].map(t => tileHTML(t, true)).join("");
+}
+$("pb-slider").oninput = (e) => renderSnap(parseInt(e.target.value, 10));
+$("pb-prev").onclick = () => renderSnap(Math.max(0, parseInt($("pb-slider").value, 10) - 1));
+$("pb-next").onclick = () => renderSnap(Math.min(pb.snapshots.length - 1, parseInt($("pb-slider").value, 10) + 1));
+$("pb-auto").onclick = () => {
+  if (pbTimer) { clearInterval(pbTimer); pbTimer = null; $("pb-auto").textContent = "▶ Auto"; return; }
+  $("pb-auto").textContent = "⏸ Stop";
+  pbTimer = setInterval(() => {
+    const i = parseInt($("pb-slider").value, 10);
+    if (i >= pb.snapshots.length - 1) { clearInterval(pbTimer); pbTimer = null; $("pb-auto").textContent = "▶ Auto"; }
+    else renderSnap(i + 1);
+  }, 700);
+};
+
+/* ------------------------------ play tab ------------------------------ */
+let gameId = null, logLines = [];
+$("play-new").onclick = async () => {
+  try {
+    $("play-info").textContent = "";
+    logLines = [];
+    const st = await api("/api/game/new", {
+      model: $("play-model").value, human_first: $("play-first").checked});
+    gameId = st.game_id;
+    (st.ai_log || []).forEach(l => logLines.push(l));
+    renderPlay(st);
+  } catch (e) { $("play-info").textContent = e.message; }
+};
+async function makeMove(i) {
+  try {
+    const st = await api("/api/game/move", {game_id: gameId, choice: i});
+    (st.ai_log || []).forEach(l => logLines.push(l));
+    renderPlay(st);
+  } catch (e) { $("play-info").textContent = e.message; }
+}
+function renderPlay(st) {
+  $("play-view").classList.remove("hidden");
+  $("play-opp").textContent = st.opp_rack_size;
+  $("play-pool").textContent = st.pool_size;
+  $("play-melded").textContent = st.has_melded ? "✅ initial meld done" : "🔒 need 30+ initial meld";
+  $("play-board").innerHTML = st.melds.map(m => meldHTML(m, true)).join("") || "<span class='stat'>(empty)</span>";
+  $("play-rack").innerHTML = st.your_rack.map(t => tileHTML(t)).join("");
+  const banner = $("play-banner");
+  if (st.over) {
+    const won = st.winner === st.human_seat;
+    banner.className = "banner " + (won ? "win" : "lose");
+    banner.textContent = won ? "🎉 You win!" : "The AI wins this one.";
+    $("play-cands").innerHTML = "";
+  } else {
+    banner.className = ""; banner.textContent = "";
+    $("play-cands").innerHTML = "";
+    st.candidates.forEach((desc, i) => {
+      const b = document.createElement("button");
+      b.className = "candbtn"; b.textContent = desc;
+      b.onclick = () => makeMove(i);
+      $("play-cands").appendChild(b);
+    });
+  }
+  $("play-log").innerHTML = logLines.slice(-25).map(l => `<div>${l}</div>`).join("");
+}
+
+/* ------------------------------ stats tab ------------------------------ */
+function drawLine(svg, series, ymin, ymax, hline) {
+  // series: [{color, points: [[x, y], ...]}]; x auto-scaled
+  svg.innerHTML = "";
+  const W = 800, H = 220, P = 30;
+  const xs = series.flatMap(s => s.points.map(p => p[0]));
+  if (!xs.length) {
+    svg.innerHTML = `<text x="400" y="110" fill="#8a97a3" text-anchor="middle" font-size="14">no data yet — run some training</text>`;
+    return;
+  }
+  const xmin = Math.min(...xs), xmax = Math.max(...xs) || 1;
+  const X = x => P + (W - 2*P) * (xmax === xmin ? 0.5 : (x - xmin) / (xmax - xmin));
+  const Y = y => H - P - (H - 2*P) * ((y - ymin) / (ymax - ymin));
+  let g = "";
+  if (hline != null)
+    g += `<line x1="${P}" x2="${W-P}" y1="${Y(hline)}" y2="${Y(hline)}" stroke="#8a97a3" stroke-dasharray="4 4"/>`;
+  for (const s of series) {
+    if (!s.points.length) continue;
+    const pts = s.points.map(p => `${X(p[0])},${Y(p[1])}`).join(" ");
+    g += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    g += s.points.map(p => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="3" fill="${s.color}"/>`).join("");
+  }
+  [ymin, (ymin+ymax)/2, ymax].forEach(v =>
+    g += `<text x="4" y="${Y(v)+4}" fill="#8a97a3" font-size="11">${v}</text>`);
+  g += `<text x="${W-P}" y="${H-8}" fill="#8a97a3" font-size="11" text-anchor="end">${xmax} games</text>`;
+  svg.innerHTML = g;
+}
+async function refreshStats() {
+  const h = await api("/api/history");
+  const g = h.evals.filter(e => e.opponent === "greedy").map(e => [e.total_games, +(100*e.win_rate).toFixed(1)]);
+  const r = h.evals.filter(e => e.opponent === "random").map(e => [e.total_games, +(100*e.win_rate).toFixed(1)]);
+  drawLine($("chart-winrate"), [
+    {color: "#4da3ff", points: g}, {color: "#3fbf6f", points: r}], 0, 100, 50);
+  const turns = h.iters.filter(i => i.mean_turns).map(i => [i.total_games, +i.mean_turns.toFixed(1)]);
+  const ymax = Math.max(80, ...turns.map(p => p[1]));
+  drawLine($("chart-turns"), [{color: "#e0a84d", points: turns}], 0, Math.ceil(ymax/10)*10, null);
+}
+$("stats-eval").onclick = async () => {
+  $("stats-result").textContent = "evaluating… (this can take a minute)";
+  try {
+    const r = await api("/api/evaluate", {
+      model: $("stats-model").value, opponent: $("stats-opp").value,
+      games: parseInt($("stats-games").value, 10)});
+    $("stats-result").textContent =
+      `${r.model} vs ${r.opponent}: ${(100*r.win_rate).toFixed(1)}% over ${r.games} games (margin ${r.mean_margin.toFixed(1)})`;
+  } catch (e) { $("stats-result").textContent = e.message; }
+};
+
+/* ------------------------------ init ------------------------------ */
+(async () => {
+  const st = await fillModelSelects();
+  await refreshTrainStatus();
+  await loadEvalTable();
+  if (st.state === "running") startPolling();
+})();
+</script>
+</body>
+</html>
