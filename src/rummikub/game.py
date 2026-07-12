@@ -1,0 +1,211 @@
+"""Game engine: state, turn loop, rule enforcement, scoring.
+
+Rules implemented (base/Sabra Rummikub):
+
+- 106 tiles (2 x 1-13 in 4 colors + 2 jokers), 14 tiles per starting rack.
+- Initial meld: a player's first play must be rack-only melds totaling >= 30
+  points (jokers count as the tile they represent); no table manipulation
+  on that play.
+- After melding, a turn either adds >= 1 rack tile (with arbitrary table
+  rearrangement, all melds valid at end of turn) or draws one tile.
+- When the pool is empty, a player who cannot (or chooses not to) play
+  passes; the round ends when all players pass consecutively.
+- A player who empties their rack wins. Losers score minus their remaining
+  rack value (joker = 30); the winner scores plus the sum of those values.
+  If the round ends by exhaustion, the player with the lowest rack value
+  wins and scores the sum of the *differences* to the other players.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .melds import is_valid_meld
+from .solver import Play, enumerate_plays
+from .tiles import (
+    JOKER_PENALTY,
+    counts_from_kinds,
+    counts_value,
+    empty_counts,
+    full_deck_counts,
+    kinds_from_counts,
+)
+
+RACK_SIZE = 14
+
+
+@dataclass
+class TurnRecord:
+    turn: int
+    player: int
+    action: str  # "meld" | "draw" | "pass"
+    label: str
+    tiles_played: int
+    value_shed: int
+    rack_size_after: int
+    table_size: int
+    pool_size: int
+    num_candidates: int
+
+
+@dataclass
+class GameResult:
+    winner: int
+    scores: list[int]  # winner positive, losers negative
+    turns: int
+    by_exhaustion: bool
+    seed: int
+    turn_records: list[TurnRecord] = field(default_factory=list)
+
+
+class RuleViolation(AssertionError):
+    """A play failed engine-side validation (indicates a solver bug)."""
+
+
+class Game:
+    """One seeded round of Rummikub between ``len(agents)`` players (2-4)."""
+
+    def __init__(self, agents, seed: int, first_player: int = 0, holdbacks: int = 0):
+        if not (2 <= len(agents) <= 4):
+            raise ValueError("Rummikub supports 2-4 players")
+        self.agents = agents
+        self.n = len(agents)
+        self.seed = seed
+        self.holdbacks = holdbacks
+        rng = np.random.default_rng(seed)
+        deck = kinds_from_counts(full_deck_counts())
+        rng.shuffle(deck)
+        self.racks = []
+        for p in range(self.n):
+            self.racks.append(counts_from_kinds(deck[p * RACK_SIZE : (p + 1) * RACK_SIZE]))
+        self.pool: list[int] = deck[self.n * RACK_SIZE :]
+        self.table_melds: list[tuple[int, ...]] = []
+        self.table = empty_counts()
+        self.has_melded = [False] * self.n
+        self.current = first_player
+        self.turn = 0
+        self.records: list[TurnRecord] = []
+
+    # ------------------------------------------------------------ helpers
+
+    def observation(self, player: int) -> dict:
+        """What the acting player may legally know."""
+        return {
+            "player": player,
+            "rack": self.racks[player].copy(),
+            "table": self.table.copy(),
+            "table_melds": list(self.table_melds),
+            "has_melded": self.has_melded[player],
+            "opponent_rack_sizes": [
+                int(self.racks[p].sum()) for p in range(self.n) if p != player
+            ],
+            "pool_size": len(self.pool),
+        }
+
+    def _validate_meld_play(self, player: int, play: Play) -> None:
+        """Defensive check that a solver play is legal. Cheap vs. solving."""
+        rack = self.racks[player]
+        if play.rack_used is None or int(play.rack_used.sum()) < 1:
+            raise RuleViolation("meld play must shed at least one rack tile")
+        if (play.rack_used > rack).any():
+            raise RuleViolation("play uses tiles not on the player's rack")
+        new_melds = (
+            self.table_melds + play.melds if not self.has_melded[player] else play.melds
+        )
+        used = empty_counts()
+        for meld in new_melds:
+            if not is_valid_meld(meld):
+                raise RuleViolation(f"invalid meld {meld}")
+            for k in meld:
+                used[k] += 1
+        expected = self.table + play.rack_used
+        if not (used == expected).all():
+            raise RuleViolation("table arrangement does not conserve tiles")
+
+    # ------------------------------------------------------------ turn loop
+
+    def step(self) -> int | None:
+        """Play one turn. Returns the winner if the game ended, else None."""
+        p = self.current
+        self.turn += 1
+        plays = enumerate_plays(
+            self.table, self.racks[p], self.has_melded[p], holdbacks=self.holdbacks
+        )
+        choice = self.agents[p].choose(self.observation(p), plays)
+        play = plays[choice]
+
+        if play.action == "meld":
+            self._validate_meld_play(p, play)
+            if not self.has_melded[p]:
+                self.table_melds = self.table_melds + play.melds
+                self.has_melded[p] = True
+            else:
+                self.table_melds = play.melds
+            self.table = self.table + play.rack_used
+            self.racks[p] = self.racks[p] - play.rack_used
+            action, label = "meld", play.label
+            tiles_played, value_shed = play.tiles, play.shed_value
+        elif self.pool:
+            k = self.pool.pop()
+            self.racks[p][k] += 1
+            action, label = "draw", "draw"
+            tiles_played = value_shed = 0
+        else:
+            action, label = "pass", "pass"
+            tiles_played = value_shed = 0
+
+        self.records.append(
+            TurnRecord(
+                turn=self.turn,
+                player=p,
+                action=action,
+                label=label,
+                tiles_played=tiles_played,
+                value_shed=value_shed,
+                rack_size_after=int(self.racks[p].sum()),
+                table_size=int(self.table.sum()),
+                pool_size=len(self.pool),
+                num_candidates=len(plays),
+            )
+        )
+        self.current = (p + 1) % self.n
+
+        if self.racks[p].sum() == 0:
+            return p
+        return None
+
+    def _all_passed_recently(self) -> bool:
+        if len(self.records) < self.n:
+            return False
+        return all(r.action == "pass" for r in self.records[-self.n :])
+
+    def play(self, max_turns: int = 2000) -> GameResult:
+        winner = None
+        by_exhaustion = False
+        while self.turn < max_turns:
+            winner = self.step()
+            if winner is not None:
+                break
+            if self._all_passed_recently():
+                by_exhaustion = True
+                break
+        rack_values = [counts_value(r, joker_value=JOKER_PENALTY) for r in self.racks]
+        if winner is None:
+            if not by_exhaustion:
+                raise RuleViolation(f"game exceeded {max_turns} turns")
+            winner = int(np.argmin(rack_values))
+        scores = [0] * self.n
+        for q in range(self.n):
+            if q != winner:
+                scores[q] = -(rack_values[q] - rack_values[winner])
+        scores[winner] = -sum(scores[q] for q in range(self.n) if q != winner)
+        return GameResult(
+            winner=winner,
+            scores=scores,
+            turns=self.turn,
+            by_exhaustion=by_exhaustion,
+            seed=self.seed,
+            turn_records=self.records,
+        )

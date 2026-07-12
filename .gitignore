@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+dist/
+build/
+
+# Tooling
+.pytest_cache/
+.ruff_cache/
+uv.lock
+
+# Simulation outputs
+data/
+outputs/
+*.parquet
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
