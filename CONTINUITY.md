@@ -74,6 +74,19 @@ each eval for playback comparison), `history.jsonl` (iter + eval records),
    `record_playback=True` snapshots. Human play = agent-less seat driven by
    `Game.step(external_choice=...)`.
 
+## Standing rules (user-mandated)
+
+- **NEVER reset the AI to scratch without an explicit user prompt.** Nightly
+  runs accumulate: training always resumes from `runs/checkpoints/latest.pt`
+  (built into `Trainer.__init__`; pinned by
+  `test_training_accumulates_across_runs`). Do not delete `runs/`, and treat
+  anything that orphans checkpoints (FEATURE_VERSION bump, PolicyNet
+  architecture change) as destroying days of compute — warn explicitly and
+  get a fresh, specific yes first.
+- Every `scripts/train.py` invocation logs a `run_start` record; analysis
+  supports both scopes — "current training batch" and cumulative (Stats-tab
+  toggle, `scripts/report.py --scope run|all`).
+
 ## Known findings & gotchas
 
 - **Random-over-candidates is already strong** (greedy only wins 50.8% vs

@@ -206,7 +206,10 @@ def stop_training() -> dict:
 @app.get("/api/history")
 def history() -> dict:
     path = RUNS_DIR / "history.jsonl"
-    out = {"iters": [], "evals": [], "playstyle": [], "probes": [], "league": {}, "elo": {}}
+    out = {
+        "iters": [], "evals": [], "playstyle": [], "probes": [],
+        "run_starts": [], "league": {}, "elo": {},
+    }
     if path.exists():
         for line in path.read_text().splitlines():
             rec = json.loads(line)
@@ -219,6 +222,13 @@ def history() -> dict:
                 out["playstyle"].append(rec)
             elif kind == "probes":
                 out["probes"].append(rec)
+            elif kind == "run_start":
+                out["run_starts"].append(rec)
+    # cutoff for "current batch" filtering: lifetime games when the most
+    # recent training run began
+    out["current_run_start"] = (
+        out["run_starts"][-1]["total_games"] if out["run_starts"] else 0
+    )
     league_path = RUNS_DIR / "league.json"
     if league_path.exists():
         out["league"] = json.loads(league_path.read_text())

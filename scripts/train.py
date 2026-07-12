@@ -24,6 +24,10 @@ def main() -> None:
     args = ap.parse_args()
 
     trainer = Trainer(runs_dir=args.runs_dir)
+    if trainer.total_games:
+        print(f"resuming from checkpoint: {trainer.total_games} lifetime games")
+    else:
+        print("no existing checkpoint — starting a brand-new policy")
     status_path = args.runs_dir / "status.json"
     started = time.time()
     last_eval = {}

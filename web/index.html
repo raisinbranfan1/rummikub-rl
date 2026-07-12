@@ -180,6 +180,14 @@
 <!-- ============================== STATS =============================== -->
 <section id="tab-stats" class="hidden">
   <div class="card">
+    <div class="row">
+      <span class="stat">Scope:</span>
+      <label><input type="radio" name="scope" value="all" checked> Cumulative (all runs)</label>
+      <label><input type="radio" name="scope" value="run"> Current training batch</label>
+      <span class="stat" id="scope-info"></span>
+    </div>
+  </div>
+  <div class="card">
     <h2>Win rate vs lifetime training games</h2>
     <div class="legend">
       <span><span class="dot" style="background:#4da3ff"></span>vs greedy</span>
@@ -502,6 +510,13 @@ function drawLine(svg, series, ymin, ymax, hline) {
 }
 async function refreshStats() {
   const h = await api("/api/history");
+  const scope = document.querySelector("input[name=scope]:checked")?.value || "all";
+  const cutoff = scope === "run" ? (h.current_run_start || 0) : -1;
+  const inScope = rec => (rec.total_games ?? 0) > cutoff;
+  ["evals", "iters", "playstyle", "probes"].forEach(k => h[k] = (h[k] || []).filter(inScope));
+  $("scope-info").textContent = scope === "run"
+    ? `showing games ${cutoff + 1}+ of this batch (${h.run_starts?.length || 0} runs total)`
+    : `showing all ${h.run_starts?.length || 0} training runs`;
   const g = h.evals.filter(e => e.opponent === "greedy").map(e => [e.total_games, +(100*e.win_rate).toFixed(1)]);
   const r = h.evals.filter(e => e.opponent === "random").map(e => [e.total_games, +(100*e.win_rate).toFixed(1)]);
   drawLine($("chart-winrate"), [
@@ -560,6 +575,7 @@ async function refreshStats() {
         ${["latest", "greedy", "random"].includes(o) ? "checked" : ""}> ${o}</label>`).join("");
   }
 }
+document.querySelectorAll("input[name=scope]").forEach(el => el.onchange = refreshStats);
 $("matchup-go").onclick = async () => {
   const models = [...$("matchup-models").querySelectorAll("input:checked")].map(i => i.value);
   $("matchup-info").textContent = "running… (can take a minute or two)";

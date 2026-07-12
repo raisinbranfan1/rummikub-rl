@@ -306,6 +306,9 @@ class Trainer:
     def train(self, num_games: int, progress_cb=None, log_evals: bool = True) -> None:
         cfg = self.config
         done = 0
+        # run boundary: marks where this batch begins so analysis can show
+        # "this run" vs cumulative. total_games in the record = start count.
+        self._log({"type": "run_start", "run_games": num_games})
         next_eval = ((self.total_games // cfg.eval_every) + 1) * cfg.eval_every
         ctx = get_context("spawn")
         pool = (

@@ -22,13 +22,17 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-def read_history(runs: Path) -> dict:
-    out: dict = {"iter": [], "eval": [], "playstyle": [], "probes": []}
+def read_history(runs: Path, scope: str = "all") -> dict:
+    out: dict = {"iter": [], "eval": [], "playstyle": [], "probes": [], "run_start": []}
     path = runs / "history.jsonl"
     if path.exists():
         for line in path.read_text().splitlines():
             rec = json.loads(line)
             out.setdefault(rec.get("type", "other"), []).append(rec)
+    if scope == "run" and out["run_start"]:
+        cutoff = out["run_start"][-1].get("total_games", 0)
+        for key in ("iter", "eval", "playstyle", "probes"):
+            out[key] = [r for r in out[key] if r.get("total_games", 0) > cutoff]
     for key in ("playstyle", "probes", "eval"):
         out[key].sort(key=lambda r: r.get("total_games", 0))
     return out
@@ -49,16 +53,21 @@ def img(b64: str) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--runs-dir", type=Path, default=Path("runs"))
+    ap.add_argument("--scope", choices=("all", "run"), default="all",
+                    help="'all' = cumulative across every run; 'run' = latest batch only")
     args = ap.parse_args()
     runs = args.runs_dir
-    h = read_history(runs)
+    h = read_history(runs, scope=args.scope)
     league = json.loads((runs / "league.json").read_text()) if (runs / "league.json").exists() else {}
 
     parts = [
         "<style>body{font:14px sans-serif;max-width:900px;margin:30px auto;color:#222}"
         "table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 10px}"
         "h2{margin-top:32px}</style>",
-        f"<h1>Rummikub RL training report</h1><p>{time.strftime('%Y-%m-%d %H:%M')}</p>",
+        f"<h1>Rummikub RL training report</h1>"
+        f"<p>{time.strftime('%Y-%m-%d %H:%M')} — scope: "
+        f"{'latest batch only' if args.scope == 'run' else 'cumulative (all runs)'}, "
+        f"{len(h['run_start'])} training runs recorded</p>",
     ]
 
     evals = [e for e in h["eval"] if e.get("opponent") == "greedy"]

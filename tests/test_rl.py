@@ -145,6 +145,28 @@ def test_ppo_smoke_run(tmp_path):
     assert t2.total_games == 4
 
 
+def test_training_accumulates_across_runs(tmp_path):
+    """Nightly-run guarantee: a new batch resumes weights and counters —
+    never from scratch — and history records each run's boundary."""
+    t1 = Trainer(runs_dir=tmp_path, config=fast_config())
+    t1.train(4, log_evals=False)
+    w1 = {k: v.clone() for k, v in t1.net.state_dict().items()}
+
+    # simulate a brand-new process / next night
+    t2 = Trainer(runs_dir=tmp_path, config=fast_config())
+    assert t2.total_games == 4
+    # weights resumed, not re-initialized
+    assert all(torch.equal(w1[k], v) for k, v in t2.net.state_dict().items())
+    t2.train(4, log_evals=False)
+    assert t2.total_games == 8
+
+    lines = [json.loads(l) for l in (tmp_path / "history.jsonl").read_text().splitlines()]
+    run_starts = [r for r in lines if r["type"] == "run_start"]
+    assert [r["total_games"] for r in run_starts] == [0, 4]
+    # third trainer still sees the cumulative counter
+    assert Trainer(runs_dir=tmp_path, config=fast_config()).total_games == 8
+
+
 def test_ppo_multiprocess_smoke(tmp_path):
     t = Trainer(runs_dir=tmp_path, config=fast_config(workers=2, games_per_iter=4))
     t.train(4, log_evals=False)
