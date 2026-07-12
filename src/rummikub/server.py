@@ -206,7 +206,7 @@ def stop_training() -> dict:
 @app.get("/api/history")
 def history() -> dict:
     path = RUNS_DIR / "history.jsonl"
-    out = {"iters": [], "evals": [], "league": {}, "elo": {}}
+    out = {"iters": [], "evals": [], "playstyle": [], "probes": [], "league": {}, "elo": {}}
     if path.exists():
         for line in path.read_text().splitlines():
             rec = json.loads(line)
@@ -215,6 +215,10 @@ def history() -> dict:
                 out["evals"].append(rec)
             elif kind == "iter":
                 out["iters"].append(rec)
+            elif kind == "playstyle":
+                out["playstyle"].append(rec)
+            elif kind == "probes":
+                out["probes"].append(rec)
     league_path = RUNS_DIR / "league.json"
     if league_path.exists():
         out["league"] = json.loads(league_path.read_text())
@@ -235,21 +239,36 @@ class PlaybackRequest(BaseModel):
 
 @app.post("/api/playback")
 def playback(req: PlaybackRequest) -> dict:
+    from .rl.introspect import introspected_game
+
     seed = req.seed if req.seed is not None else int(np.random.default_rng().integers(1, 10**9))
     spec_b = req.model_a if req.model_b == "self" else req.model_b
     agents = [build_agent(req.model_a, seed=seed), build_agent(spec_b, seed=seed + 1)]
     # holdbacks=4 matches training: trained policies get their full action space
-    game = Game(agents, seed=seed, first_player=seed % 2, record_playback=True, holdbacks=4)
-    result = game.play()
+    game = introspected_game(agents, seed=seed, holdbacks=4)
+    winner, scores = _final_result(game)
     return {
         "seed": seed,
         "players": [req.model_a, spec_b],
-        "winner": result.winner,
-        "scores": result.scores,
-        "turns": result.turns,
-        "by_exhaustion": result.by_exhaustion,
+        "winner": winner,
+        "scores": scores,
+        "turns": game.turn,
         "snapshots": game.snapshots,
     }
+
+
+def _final_result(game: Game) -> tuple[int, list[int]]:
+    from .tiles import counts_value
+
+    rack_values = [counts_value(r) for r in game.racks]
+    empty = [p for p in range(game.n) if int(game.racks[p].sum()) == 0]
+    winner = empty[0] if empty else int(np.argmin(rack_values))
+    scores = [0] * game.n
+    for q in range(game.n):
+        if q != winner:
+            scores[q] = -(rack_values[q] - rack_values[winner])
+    scores[winner] = -sum(scores)
+    return winner, scores
 
 
 # ------------------------------------------------------------ play vs model
@@ -362,6 +381,60 @@ def evaluate(req: EvalRequest) -> dict:
         "win_rate": wins / req.games,
         "mean_margin": float(np.mean(margins)),
     }
+
+
+# ------------------------------------------------------------ matchup matrix
+
+
+class MatchupRequest(BaseModel):
+    models: list[str]
+    games: int = 30
+
+
+@app.post("/api/matchup")
+def matchup(req: MatchupRequest) -> dict:
+    """Round-robin win-rate matrix over the given model specs."""
+    from .rl.rollout import eval_games, serialize_net
+
+    if not (2 <= len(req.models) <= 8):
+        raise HTTPException(400, "pick 2-8 models")
+    if not (4 <= req.games <= 200):
+        raise HTTPException(400, "games must be 4..200")
+
+    def spec_path(name: str) -> str:
+        if name in ("greedy", "random"):
+            return name
+        return str(RUNS_DIR / "checkpoints" / f"{name}.pt")
+
+    matrix: dict[str, dict[str, float | None]] = {}
+    for a in req.models:
+        matrix[a] = {}
+        for b in req.models:
+            if a == b:
+                matrix[a][b] = None
+                continue
+            seeds = list(range(60_000, 60_000 + req.games))
+            if a in ("greedy", "random"):
+                if b in ("greedy", "random"):
+                    # bot vs bot: play directly
+                    wins = 0
+                    for i, seed in enumerate(seeds):
+                        seats = [build_agent(a, seed=seed), build_agent(b, seed=seed + 1)]
+                        if i % 2:
+                            seats.reverse()
+                        me = i % 2  # seat of model a
+                        r = Game(seats, seed=seed, first_player=i % 2, holdbacks=4).play()
+                        wins += r.winner == me
+                    matrix[a][b] = wins / req.games
+                else:
+                    net = load_policy_net(b)
+                    wins, _ = eval_games(serialize_net(net), a, seeds, holdbacks=4)
+                    matrix[a][b] = 1.0 - wins / req.games  # a's win rate
+            else:
+                net = load_policy_net(a)
+                wins, _ = eval_games(serialize_net(net), spec_path(b), seeds, holdbacks=4)
+                matrix[a][b] = wins / req.games
+    return {"models": req.models, "games": req.games, "matrix": matrix}
 
 
 # ------------------------------------------------------------ static

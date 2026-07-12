@@ -135,12 +135,16 @@
       <button class="ghost" id="pb-auto">▶ Auto</button>
     </div>
     <div class="stat" id="pb-caption" style="margin-bottom:8px"></div>
-    <div class="stat">Table</div>
+    <div class="stat">Win probability (from each AI's own view)</div>
+    <svg class="chart" id="pb-winprob" viewBox="0 0 800 120" preserveAspectRatio="none" style="height:120px"></svg>
+    <div class="stat" style="margin-top:10px">Table</div>
     <div class="board" id="pb-board"></div>
     <div class="stat" style="margin-top:10px">Rack — Player A (<span id="pb-a-name"></span>)</div>
     <div id="pb-rack0"></div>
     <div class="stat" style="margin-top:10px">Rack — Player B (<span id="pb-b-name"></span>)</div>
     <div id="pb-rack1"></div>
+    <div class="stat" style="margin-top:12px">AI's view — candidates considered this turn</div>
+    <div id="pb-brain"></div>
   </div>
 </section>
 
@@ -193,10 +197,36 @@
     <svg class="chart" id="chart-turns" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
   </div>
   <div class="card">
+    <h2>Playstyle evolution (per eval, vs greedy)</h2>
+    <div class="legend">
+      <span><span class="dot" style="background:#4da3ff"></span>hold-back rate</span>
+      <span><span class="dot" style="background:#c792ea"></span>defensive rate</span>
+      <span><span class="dot" style="background:#3fbf6f"></span>keep-joker rate</span>
+      <span><span class="dot" style="background:#e0a84d"></span>draw-when-could-play</span>
+    </div>
+    <svg class="chart" id="chart-style" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
+  </div>
+  <div class="card">
+    <h2>Behavior probes — probability of the strategic choice</h2>
+    <table id="probes-table"><thead><tr>
+      <th>Probe</th><th>Prob of strategic play</th><th>Model's pick</th>
+    </tr></thead><tbody></tbody></table>
+  </div>
+  <div class="card">
     <h2>League — learner win rate vs opponent pool</h2>
     <table id="league-table"><thead><tr>
       <th>Opponent</th><th>Games</th><th>Learner win rate</th>
     </tr></thead><tbody></tbody></table>
+  </div>
+  <div class="card">
+    <h2>Matchup matrix (row's win rate vs column)</h2>
+    <div class="row" style="margin-bottom:10px">
+      <div id="matchup-models" class="row"></div>
+      <label>Games/pair <input id="matchup-games" type="number" value="20" min="4" max="200" style="width:70px"></label>
+      <button class="action" id="matchup-go">Run matchup</button>
+      <span class="stat" id="matchup-info"></span>
+    </div>
+    <div style="overflow-x:auto"><table id="matchup-table"><thead></thead><tbody></tbody></table></div>
   </div>
   <div class="card">
     <h2>Evaluate now</h2>
@@ -340,6 +370,49 @@ function renderSnap(i) {
   $("pb-board").innerHTML = s.melds.map(m => meldHTML(m, true)).join("") || "<span class='stat'>(empty)</span>";
   $("pb-rack0").innerHTML = s.racks[0].map(t => tileHTML(t, true)).join("");
   $("pb-rack1").innerHTML = s.racks[1].map(t => tileHTML(t, true)).join("");
+  renderWinprob(i);
+  renderBrain(s);
+}
+function renderWinprob(cur) {
+  const svg = $("pb-winprob");
+  const W = 800, H = 120, P = 14;
+  const n = pb.snapshots.length;
+  const X = i => P + (W - 2*P) * (n <= 1 ? 0 : i / (n - 1));
+  const Y = p => H - P - (H - 2*P) * p;
+  const colors = ["#4da3ff", "#e0a84d"];
+  let g = `<line x1="${P}" x2="${W-P}" y1="${Y(0.5)}" y2="${Y(0.5)}" stroke="#39434e" stroke-dasharray="4 4"/>`;
+  for (const player of [0, 1]) {
+    const pts = [];
+    pb.snapshots.forEach((s, i) => {
+      if (s.player === player && s.win_prob != null) pts.push(`${X(i)},${Y(s.win_prob)}`);
+    });
+    if (pts.length > 1)
+      g += `<polyline points="${pts.join(" ")}" fill="none" stroke="${colors[player]}" stroke-width="2"/>`;
+  }
+  g += `<line x1="${X(cur)}" x2="${X(cur)}" y1="${P}" y2="${H-P}" stroke="#e05d5d" stroke-width="1.5"/>`;
+  g += `<text x="4" y="${Y(1)+6}" fill="#8a97a3" font-size="10">100%</text>`;
+  g += `<text x="4" y="${Y(0)}" fill="#8a97a3" font-size="10">0%</text>`;
+  svg.innerHTML = g;
+}
+function renderBrain(s) {
+  const el = $("pb-brain");
+  if (!s.candidates || !s.candidates.length) {
+    el.innerHTML = "<span class='stat'>(no decision this snapshot)</span>";
+    return;
+  }
+  const hasProbs = s.candidates.some(c => c.prob != null);
+  el.innerHTML = s.candidates.map((c, i) => {
+    const chosen = i === s.chosen;
+    const pct = c.prob != null ? (100 * c.prob) : null;
+    const bar = pct != null
+      ? `<div style="height:6px;border-radius:3px;background:#2c343d;margin-top:4px">
+           <div style="height:6px;border-radius:3px;width:${pct}%;background:${chosen ? "#3fbf6f" : "#4da3ff"}"></div></div>`
+      : "";
+    return `<div style="padding:7px 10px;margin:4px 0;border-radius:8px;
+        background:${chosen ? "#14351f" : "var(--panel2)"};
+        border:1px solid ${chosen ? "#3fbf6f" : "#2c343d"};font-size:13px">
+        ${chosen ? "✔ " : ""}${c.desc}${pct != null ? ` — <b>${pct.toFixed(1)}%</b>` : ""}${bar}</div>`;
+  }).join("") + (hasProbs ? "" : "<div class='stat'>(bot player: no probabilities)</div>");
 }
 $("pb-slider").oninput = (e) => renderSnap(parseInt(e.target.value, 10));
 $("pb-prev").onclick = () => renderSnap(Math.max(0, parseInt($("pb-slider").value, 10) - 1));
@@ -452,7 +525,59 @@ async function refreshStats() {
       <td>${rec.games ? (100 * rec.wins / rec.games).toFixed(1) + "%" : "–"}</td>`;
     tb.appendChild(tr);
   });
+  // playstyle evolution
+  const style = (h.playstyle || []).slice().sort((a, b) => a.total_games - b.total_games);
+  const series = [
+    ["hold_rate", "#4da3ff"], ["defensive_rate", "#c792ea"],
+    ["hold_joker_rate", "#3fbf6f"], ["draw_when_could_play", "#e0a84d"],
+  ].map(([key, color]) => ({
+    color, points: style.map(r => [r.total_games, +(100 * r[key]).toFixed(1)])}));
+  drawLine($("chart-style"), series, 0, 100, null);
+  // probes table (latest record)
+  const probes = (h.probes || []).slice().sort((a, b) => a.total_games - b.total_games);
+  const ptb = $("probes-table").querySelector("tbody");
+  ptb.innerHTML = "";
+  if (probes.length) {
+    const latest = probes[probes.length - 1].results;
+    Object.entries(latest).forEach(([name, r]) => {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${name.replaceAll("_", " ")}</td>
+        <td>${r.offered ? (100 * r.prob).toFixed(1) + "%" : "not offered"}</td>
+        <td>${r.chosen}</td>`;
+      ptb.appendChild(tr);
+    });
+  }
+  // matchup model checkboxes
+  const mm = $("matchup-models");
+  if (!mm.childElementCount) {
+    const st = await api("/api/status");
+    const opts = [];
+    if (st.has_latest) opts.push("latest");
+    (st.checkpoints || []).slice(-4).forEach(c => opts.push(c));
+    opts.push("greedy", "random");
+    mm.innerHTML = opts.map(o =>
+      `<label style="margin-right:10px"><input type="checkbox" value="${o}"
+        ${["latest", "greedy", "random"].includes(o) ? "checked" : ""}> ${o}</label>`).join("");
+  }
 }
+$("matchup-go").onclick = async () => {
+  const models = [...$("matchup-models").querySelectorAll("input:checked")].map(i => i.value);
+  $("matchup-info").textContent = "running… (can take a minute or two)";
+  try {
+    const r = await api("/api/matchup", {models, games: parseInt($("matchup-games").value, 10)});
+    const thead = $("matchup-table").querySelector("thead");
+    const tbody = $("matchup-table").querySelector("tbody");
+    thead.innerHTML = "<tr><th></th>" + r.models.map(m => `<th>${m}</th>`).join("") + "</tr>";
+    tbody.innerHTML = r.models.map(a =>
+      `<tr><th>${a}</th>` + r.models.map(b => {
+        const v = r.matrix[a][b];
+        if (v == null) return "<td>–</td>";
+        const hue = Math.round(120 * v);
+        return `<td style="color:hsl(${hue},60%,60%)">${(100 * v).toFixed(0)}%</td>`;
+      }).join("") + "</tr>").join("");
+    $("matchup-info").textContent = `${r.games} games/pair`;
+  } catch (e) { $("matchup-info").textContent = e.message; }
+};
 $("stats-eval").onclick = async () => {
   $("stats-result").textContent = "evaluating… (this can take a minute)";
   try {

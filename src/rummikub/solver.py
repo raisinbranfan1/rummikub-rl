@@ -308,9 +308,11 @@ def solve(table: np.ndarray, rack: np.ndarray, objective: str = "tiles") -> Solu
     decisions.reverse()
 
     melds, rack_used = _replay(decisions, table)
-    shed_value = int(rack_used[JOKER]) * JOKER_PENALTY + sum(
-        (k % NUM_NUMBERS + 1) * int(rack_used[k])
-        for k in np.nonzero(rack_used[:JOKER])[0]
+    shed_value = int(rack_used[JOKER]) * JOKER_PENALTY + int(
+        sum(
+            (int(k) % NUM_NUMBERS + 1) * int(rack_used[k])
+            for k in np.nonzero(rack_used[:JOKER])[0]
+        )
     )
     meld_points = sum(meld_value(m) for m in melds)
     return Solution(

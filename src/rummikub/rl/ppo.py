@@ -353,6 +353,9 @@ class Trainer:
                 pool.shutdown(wait=False, cancel_futures=True)
 
     def _run_evals(self, pool, progress_cb, done: int, num_games: int) -> None:
+        from .playstyle import playstyle_metrics
+        from .probes import run_probes
+
         self.save(snapshot=True)  # snapshot first so the league can use it
         for opp in ("greedy", "random"):
             ev = self.evaluate(opp, pool=pool)
@@ -362,4 +365,9 @@ class Trainer:
             self._log(ev)
             if progress_cb:
                 progress_cb(done, num_games, ev)
+        style = playstyle_metrics(self.net, games=40, holdbacks=self.config.holdbacks)
+        style["type"] = "playstyle"
+        self._log(style)
+        probes = {"type": "probes", "results": run_probes(self.net, self.config.holdbacks)}
+        self._log(probes)
         self.save()

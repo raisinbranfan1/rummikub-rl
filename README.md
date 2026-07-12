@@ -68,8 +68,15 @@ Four tabs, designed for a "sit down and use it daily" workflow:
   auto-play), seeing both racks and every table rearrangement.
 - **Play** — take a seat against the current model: your rack, the table,
   and solver-enumerated candidate moves as buttons.
-- **Stats** — win-rate-vs-training-games charts, self-play game length, and
-  on-demand evaluations against the baselines.
+- **Stats** — win-rate and Elo charts over training, playstyle-evolution
+  charts (hold-back / defensive / joker-keeping / draw rates), behavior-probe
+  results, league table, an on-demand matchup matrix between any
+  checkpoints/baselines, and one-click evaluations.
+
+The Watch tab doubles as an introspection tool: a win-probability curve
+shows what each AI believed turn by turn, and an "AI's view" panel lists
+every candidate it considered with the probability it assigned — so you can
+see *why* it sandbagged, blocked, or kept its joker.
 
 ## RL design
 

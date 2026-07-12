@@ -25,11 +25,17 @@ https://github.com/raisinbranfan1/rummikub-rl
   sweep, hold_joker, initial-meld sandbag, defensive arrangements), league
   training vs frozen snapshots + greedy (PFSP-lite), margin-shaped reward,
   Elo ladder (greedy = 1500).
-- **Milestone 3 Stage 2 — NEXT (after an overnight run)**: analysis suite —
-  value-curve overlay on playback, per-turn policy introspection (candidate
-  probabilities), playstyle-evolution dashboards (hold rate, joker
-  retention, defensive usage, draw-when-could-play), matchup matrix,
-  opening-rack analysis, behavior probes, HTML reports.
+- **Milestone 3 Stage 2 — DONE (2026-07-11)**: analysis suite — win-prob
+  curve + per-turn "AI's view" (candidate probabilities) on playback,
+  playstyle-evolution charts, behavior probes (5 constructed scenarios in
+  rl/probes.py, logged each eval + scripts/backfill_analysis.py), matchup
+  matrix in the UI, opening-rack analysis (scripts/analyze_openings.py),
+  HTML report generator (scripts/report.py). `Game.from_position` builds
+  constructed positions.
+- **NEXT**: the user runs an overnight training run (~100k+ games), then we
+  interpret results together (playstyle evolution, probe trends, Elo). Later
+  levers if strength plateaus: net capacity, K-best solver enumeration,
+  reward tuning, Rust solver port for 10x more games.
 
 ## How to run
 

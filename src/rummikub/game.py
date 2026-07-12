@@ -107,6 +107,49 @@ class Game:
         if record_playback:
             self.snapshots.append(self._snapshot(action="deal", label="deal", player=-1))
 
+    @classmethod
+    def from_position(
+        cls,
+        agents,
+        racks: list[np.ndarray],
+        table_melds: list[tuple[int, ...]],
+        has_melded: list[bool],
+        seed: int = 0,
+        first_player: int = 0,
+        holdbacks: int = 0,
+        pool_size: int | None = None,
+    ) -> "Game":
+        """Build a game from a constructed position (probes, tests, analysis).
+
+        The pool is formed from whatever tiles are not in racks/table
+        (shuffled by seed), optionally truncated to ``pool_size``. Raises if
+        the position over-uses any tile or contains an invalid meld.
+        """
+        game = cls(agents, seed=seed, first_player=first_player, holdbacks=holdbacks)
+        table = empty_counts()
+        for meld in table_melds:
+            if not is_valid_meld(meld):
+                raise ValueError(f"invalid meld in position: {meld}")
+            for k in meld:
+                table[k] += 1
+        used = table.copy()
+        for rack in racks:
+            used = used + rack
+        if (used > full_deck_counts()).any():
+            raise ValueError("position uses more copies of a tile than exist")
+        game.racks = [r.astype(np.int8).copy() for r in racks]
+        game.table_melds = list(table_melds)
+        game.table = table
+        game.has_melded = list(has_melded)
+        remaining = kinds_from_counts(full_deck_counts() - used)
+        rng = np.random.default_rng(seed)
+        rng.shuffle(remaining)
+        game.pool = remaining if pool_size is None else remaining[: max(pool_size, 0)]
+        game.snapshots = []
+        if game.record_playback:
+            game.snapshots.append(game._snapshot(action="deal", label="deal", player=-1))
+        return game
+
     # ------------------------------------------------------------ helpers
 
     def observation(self, player: int) -> dict:
